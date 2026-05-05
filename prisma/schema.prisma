@@ -1,0 +1,183 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─── Enums ──────────────────────────────────────────────────────────────────
+
+enum Role {
+  EMPLOYEE
+  MANAGER
+  FINANCE
+  ADMIN
+}
+
+enum RequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum AdvanceStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  DISBURSED   // Finance has paid out the money
+  RETIRED     // Employee submitted receipts
+  CLOSED      // Finance has reviewed retirement
+}
+
+// ─── Auth (NextAuth required tables) ────────────────────────────────────────
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+  user              User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ─── Users ───────────────────────────────────────────────────────────────────
+
+model User {
+  id            String    @id @default(cuid())
+  name          String
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  password      String?   // hashed with bcrypt
+  role          Role      @default(EMPLOYEE)
+  department    String?
+  createdAt     DateTime  @default(now())
+
+  // Relations
+  accounts        Account[]
+  sessions        Session[]
+  travelRequests  TravelRequest[]  @relation("Requester")
+  approvedTravel  TravelRequest[]  @relation("TravelApprover")
+  cashAdvances    CashAdvance[]    @relation("AdvanceRequester")
+  approvedAdvances CashAdvance[]   @relation("AdvanceApprover")
+  auditLogs       AuditLog[]
+}
+
+// ─── Travel Authorization ────────────────────────────────────────────────────
+
+model TravelRequest {
+  id          String        @id @default(cuid())
+  destination String
+  purpose     String        @db.Text
+  startDate   DateTime
+  endDate     DateTime
+  estimatedCost Float?
+  status      RequestStatus @default(PENDING)
+  comments    String?       @db.Text  // manager's approval/rejection note
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  // Who requested it
+  requesterId String
+  requester   User   @relation("Requester", fields: [requesterId], references: [id])
+
+  // Who approved/rejected it
+  approverId  String?
+  approver    User?  @relation("TravelApprover", fields: [approverId], references: [id])
+
+  auditLogs   AuditLog[]
+}
+
+// ─── Cash Advance ────────────────────────────────────────────────────────────
+
+model CashAdvance {
+  id            String        @id @default(cuid())
+  amount        Float
+  purpose       String        @db.Text
+  expectedDate  DateTime      // when the expense will occur
+  status        AdvanceStatus @default(PENDING)
+  comments      String?       @db.Text
+  disbursedAt   DateTime?     // when finance paid it out
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  // Who requested it
+  requesterId   String
+  requester     User   @relation("AdvanceRequester", fields: [requesterId], references: [id])
+
+  // Who approved/rejected it
+  approverId    String?
+  approver      User?  @relation("AdvanceApprover", fields: [approverId], references: [id])
+
+  retirement    Retirement?
+  auditLogs     AuditLog[]
+}
+
+// ─── Retirement (receipt submission) ─────────────────────────────────────────
+
+model Retirement {
+  id            String      @id @default(cuid())
+  amountSpent   Float
+  balance       Float       // approvedAmount - amountSpent (can be negative = overspent)
+  notes         String?     @db.Text
+  submittedAt   DateTime    @default(now())
+
+  advanceId     String      @unique
+  advance       CashAdvance @relation(fields: [advanceId], references: [id])
+
+  receipts      Receipt[]
+}
+
+model Receipt {
+  id           String     @id @default(cuid())
+  fileUrl      String     // UploadThing URL
+  fileName     String
+  fileSize     Int
+  uploadedAt   DateTime   @default(now())
+
+  retirementId String
+  retirement   Retirement @relation(fields: [retirementId], references: [id])
+}
+
+// ─── Audit Log ───────────────────────────────────────────────────────────────
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  action      String   // e.g. "APPROVED", "REJECTED", "SUBMITTED", "DISBURSED"
+  description String?
+  createdAt   DateTime @default(now())
+
+  userId           String
+  user             User          @relation(fields: [userId], references: [id])
+  travelRequestId  String?
+  travelRequest    TravelRequest? @relation(fields: [travelRequestId], references: [id])
+  cashAdvanceId    String?
+  cashAdvance      CashAdvance?  @relation(fields: [cashAdvanceId], references: [id])
+}
